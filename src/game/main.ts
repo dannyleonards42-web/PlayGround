@@ -8,6 +8,8 @@
 // Setup
 // ---------------------------------------------------------------------------
 
+import { BRICK_STYLE, COLS, LEVELS } from "./levels.ts";
+
 const W = 960;
 const H = 640;
 const WALL = 10; // side/top wall thickness
@@ -15,6 +17,24 @@ const HUD_H = 52; // HUD strip height inside the playfield
 
 const canvas = document.getElementById("game") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+
+// Backing-store scale keeps the canvas crisp on high-DPI screens. uiScale
+// enlarges HUD/overlay text when the canvas is displayed small (phones).
+let backingScale = 1;
+let uiScale = 1;
+
+function resizeCanvas(): void {
+  const rect = canvas.getBoundingClientRect();
+  const cssWidth = rect.width || W;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const nextScale = clamp((cssWidth * dpr) / W, 1, 2.5);
+  if (Math.abs(nextScale - backingScale) > 0.01) {
+    backingScale = nextScale;
+    canvas.width = Math.round(W * backingScale);
+    canvas.height = Math.round(H * backingScale);
+  }
+  uiScale = clamp(W / cssWidth, 1, 2.2);
+}
 
 const rand = (min: number, max: number): number => min + Math.random() * (max - min);
 const clamp = (value: number, min: number, max: number): number =>
@@ -106,61 +126,9 @@ class Sound {
 const sound = new Sound();
 
 // ---------------------------------------------------------------------------
-// Level layouts (rows of 12 columns). Legend:
-//  . empty | 1 light | 2 tough (2 hp) | 3 armored (3 hp) | X explosive
+// Level layouts live in levels.ts so they can be validated without a canvas.
 // ---------------------------------------------------------------------------
 
-const LEVELS: string[][] = [
-  [
-    "............",
-    "111111111111",
-    "111111111111",
-    "222222222222",
-    "111111111111",
-    "111111111111",
-  ],
-  [
-    "2.11111111.2",
-    "2.22222222.2",
-    "..11111111..",
-    "1.....2....1",
-    "113333333311",
-    "1.....2....1",
-  ],
-  [
-    "X1111111111X",
-    ".2222222222.",
-    "..11111111..",
-    "...333333...",
-    "....1111....",
-    ".....11.....",
-  ],
-  [
-    "3.2.3.3.2.3.",
-    ".1.1.1.1.1.1",
-    "X222222222X.",
-    ".1.1.1.1.1.1",
-    "3.2.3.3.2.3.",
-    "..X.....X...",
-  ],
-  [
-    "333333333331",
-    "2.2.2.2.2.2.",
-    "111111111111",
-    "X..2.22.2..X",
-    "333333333331",
-    "1.1.1.1.1.1.",
-  ],
-];
-
-const BRICK_STYLE: Record<string, { fill: string; glow: string; hp: number; score: number }> = {
-  "1": { fill: "#57e6ff", glow: "rgba(87,230,255,0.8)", hp: 1, score: 60 },
-  "2": { fill: "#ffc65a", glow: "rgba(255,198,90,0.8)", hp: 2, score: 110 },
-  "3": { fill: "#ff6b9d", glow: "rgba(255,107,157,0.8)", hp: 3, score: 200 },
-  X: { fill: "#ff5f4d", glow: "rgba(255,95,77,0.95)", hp: 1, score: 150 },
-};
-
-const COLS = 12;
 const BRICK_TOP = HUD_H + 34;
 const BRICK_LEFT = WALL + 8;
 const PLAY_W = W - BRICK_LEFT * 2;
@@ -263,9 +231,13 @@ class Game {
   state: GameState = "menu";
   score = 0;
   best = 0;
+  bestAtStart = 0;
+  newBest = false;
   level = 1;
   lives = 3;
   combo = 0;
+  runComplete = false;
+  lastBonus = 0;
 
   paddleW = 132;
   paddleBaseW = 132;
@@ -283,7 +255,6 @@ class Game {
   slowTimer = 0;
   laserTimer = 0;
   laserCooldown = 0;
-  laserToShoot = false;
 
   shake = 0;
   keyLeft = false;
@@ -295,6 +266,7 @@ class Game {
     } catch {
       this.best = 0;
     }
+    this.bestAtStart = this.best;
   }
 
   // ---- lifecycle --------------------------------------------------------
@@ -304,9 +276,16 @@ class Game {
     this.level = 1;
     this.lives = 3;
     this.combo = 0;
+    this.runComplete = false;
+    this.newBest = false;
+    this.bestAtStart = this.best;
+    this.lastBonus = 0;
     this.drops = [];
     this.lasers = [];
+    this.particles = [];
+    this.floats = [];
     this.wideTimer = this.slowTimer = this.laserTimer = 0;
+    this.laserCooldown = 0;
     this.paddleW = this.paddleBaseW;
     this.loadLevel(this.level);
     this.state = "playing";
@@ -315,9 +294,12 @@ class Game {
   nextLevel(): void {
     this.level += 1;
     this.combo = 0;
+    this.runComplete = false;
+    this.lastBonus = 0;
     this.drops = [];
     this.lasers = [];
     this.wideTimer = this.slowTimer = this.laserTimer = 0;
+    this.laserCooldown = 0;
     this.paddleW = this.paddleBaseW;
     this.loadLevel(this.level);
     this.state = "playing";
@@ -443,8 +425,8 @@ class Game {
     const slowFactor = this.slowTimer > 0 ? 0.62 : 1;
 
     // balls
-    let lostAny = false;
-    for (const ball of this.balls) {
+    for (let i = this.balls.length - 1; i >= 0; i--) {
+      const ball = this.balls[i];
       if (ball.stuck) {
         ball.x = clamp(this.paddleX, WALL + 8, W - WALL - 8);
         ball.y = H - 70;
@@ -459,21 +441,25 @@ class Game {
 
       const steps = Math.max(1, Math.ceil((Math.hypot(ball.vx, ball.vy) * dt) / 8));
       const sub = dt / steps;
-      for (let i = 0; i < steps; i++) {
+      let lost = false;
+      for (let step = 0; step < steps; step++) {
         ball.x += ball.vx * sub;
         ball.y += ball.vy * sub;
         this.collideWalls(ball);
         this.collidePaddle(ball);
         this.collideBricks(ball);
         if (ball.y - 8 > H) {
-          lostAny = true;
+          lost = true;
           break;
         }
         if (this.state !== "playing") return;
       }
-      if (lostAny) break;
+      if (lost) {
+        this.balls.splice(i, 1);
+        this.spawnParticles(ball.x, H - 14, 12, "#ff6b9d");
+        if (this.balls.length > 0) sound.blip(150, 0.18, "sawtooth", 0.06, 70);
+      }
     }
-    this.balls = this.balls.filter((b) => b.y - 8 <= H);
 
     if (this.balls.length === 0) {
       this.loseLife();
@@ -521,7 +507,9 @@ class Game {
 
     if (this.bricks.every((b) => !b.alive)) {
       this.state = "clear";
-      this.score += 500 + this.level * 100;
+      this.lastBonus = 500 + this.level * 100;
+      this.score += this.lastBonus;
+      this.runComplete = this.level % LEVELS.length === 0;
       if (this.score > this.best) this.saveBest();
       sound.clear();
     }
@@ -753,6 +741,7 @@ class Game {
 
   saveBest(): void {
     this.best = this.score;
+    this.newBest = this.score > this.bestAtStart;
     try {
       localStorage.setItem(STORAGE_KEY, String(this.best));
     } catch {
@@ -791,8 +780,21 @@ const game = new Game();
 const btnPause = document.getElementById("btnPause") as HTMLButtonElement;
 const btnSound = document.getElementById("btnSound") as HTMLButtonElement;
 const btnRestart = document.getElementById("btnRestart") as HTMLButtonElement;
+const btnFull = document.getElementById("btnFull") as HTMLButtonElement | null;
+const btnFsPause = document.getElementById("btnFsPause") as HTMLButtonElement | null;
+const btnFsExit = document.getElementById("btnFsExit") as HTMLButtonElement | null;
+const stage = document.querySelector(".stage") as HTMLElement | null;
 
-btnPause.addEventListener("click", () => game.togglePause());
+function syncPauseLabels(): void {
+  const paused = game.state === "paused";
+  btnPause.textContent = paused ? "Resume (P)" : "Pause (P)";
+  if (btnFsPause) btnFsPause.textContent = paused ? "Resume" : "Pause";
+}
+
+btnPause.addEventListener("click", () => {
+  game.togglePause();
+  syncPauseLabels();
+});
 btnSound.addEventListener("click", () => {
   sound.unlock();
   sound.muted = !sound.muted;
@@ -801,6 +803,29 @@ btnSound.addEventListener("click", () => {
 btnRestart.addEventListener("click", () => {
   sound.unlock();
   game.startRun();
+  syncPauseLabels();
+});
+btnFsPause?.addEventListener("click", () => {
+  game.togglePause();
+  syncPauseLabels();
+});
+btnFsExit?.addEventListener("click", () => {
+  if (document.fullscreenElement) void document.exitFullscreen();
+});
+
+function toggleFullscreen(): void {
+  if (!stage || !document.fullscreenEnabled) return;
+  if (document.fullscreenElement) {
+    void document.exitFullscreen();
+  } else {
+    void stage.requestFullscreen().catch(() => undefined);
+  }
+}
+
+btnFull?.addEventListener("click", toggleFullscreen);
+document.addEventListener("fullscreenchange", () => {
+  if (btnFull) btnFull.textContent = document.fullscreenElement ? "Exit fullscreen (F)" : "Fullscreen (F)";
+  resizeCanvas();
 });
 
 window.addEventListener("keydown", (e) => {
@@ -826,7 +851,9 @@ window.addEventListener("keydown", (e) => {
       break;
     case "p":
     case "P":
+    case "Escape":
       game.togglePause();
+      syncPauseLabels();
       break;
     case "m":
     case "M":
@@ -836,6 +863,11 @@ window.addEventListener("keydown", (e) => {
     case "R":
       sound.unlock();
       game.startRun();
+      syncPauseLabels();
+      break;
+    case "f":
+    case "F":
+      toggleFullscreen();
       break;
   }
 });
@@ -843,6 +875,23 @@ window.addEventListener("keyup", (e) => {
   if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") game.keyLeft = false;
   if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") game.keyRight = false;
 });
+window.addEventListener("blur", () => {
+  game.keyLeft = false;
+  game.keyRight = false;
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && game.state === "playing") {
+    game.state = "paused";
+    syncPauseLabels();
+  }
+});
+window.addEventListener("resize", resizeCanvas);
+window.addEventListener("orientationchange", () => setTimeout(resizeCanvas, 120));
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(resizeCanvas).observe(canvas);
+}
+resizeCanvas();
+syncPauseLabels();
 
 function pointerToGameX(clientX: number): number {
   const rect = canvas.getBoundingClientRect();
@@ -856,6 +905,12 @@ canvas.addEventListener("pointermove", (e) => {
 });
 canvas.addEventListener("pointerdown", (e) => {
   sound.unlock();
+  if (game.state === "paused") {
+    game.togglePause();
+    syncPauseLabels();
+    e.preventDefault();
+    return;
+  }
   if (game.state === "playing" || game.state === "menu" || game.state === "over" || game.state === "clear") {
     game.paddleTargetX = pointerToGameX(e.clientX);
   }
@@ -898,52 +953,85 @@ function drawBackground(): void {
   ctx.shadowBlur = 0;
 }
 
+const FONT = "'Segoe UI', system-ui, -apple-system, sans-serif";
+
 function drawHud(): void {
+  const hs = clamp(uiScale, 1, 1.85);
+  const scoreFont = Math.round(18 * hs);
+  const smallFont = Math.round(14 * hs);
   ctx.textBaseline = "middle";
-  ctx.font = "600 18px 'Segoe UI', system-ui, sans-serif";
 
-  ctx.fillStyle = "#7dfcff";
+  const scoreText = `SCORE ${String(game.score).padStart(6, "0")}`;
   ctx.textAlign = "left";
-  ctx.fillText(`SCORE ${String(game.score).padStart(6, "0")}`, 24, 28);
+  ctx.font = `600 ${scoreFont}px ${FONT}`;
+  const scoreW = ctx.measureText(scoreText).width;
+  ctx.fillStyle = "#7dfcff";
+  ctx.fillText(scoreText, 24, 27);
 
-  ctx.fillStyle = "#8ea0d8";
-  ctx.font = "500 15px 'Segoe UI', system-ui, sans-serif";
-  ctx.fillText(`BEST ${String(game.best).padStart(6, "0")}`, 220, 29);
+  const sectorText = `SECTOR ${((game.level - 1) % LEVELS.length) + 1}·${Math.ceil(game.level / LEVELS.length)}`;
+  ctx.font = `600 ${scoreFont}px ${FONT}`;
+  const sectorW = ctx.measureText(sectorText).width;
+  const sectorX = W / 2;
+  const sectorStart = sectorX - sectorW / 2;
+
+  // BEST fits on desktop; on narrow screens it is hidden rather than overlapped.
+  const bestText = `BEST ${String(game.best).padStart(6, "0")}`;
+  ctx.font = `500 ${smallFont}px ${FONT}`;
+  const bestW = ctx.measureText(bestText).width;
+  const bestX = 24 + scoreW + Math.round(20 * hs);
+  if (bestX + bestW < sectorStart - 20 * hs) {
+    ctx.fillStyle = "#8ea0d8";
+    ctx.fillText(bestText, bestX, 28);
+  }
 
   ctx.fillStyle = "#b48cff";
-  ctx.font = "600 18px 'Segoe UI', system-ui, sans-serif";
+  ctx.font = `600 ${scoreFont}px ${FONT}`;
   ctx.textAlign = "center";
-  ctx.fillText(`SECTOR ${((game.level - 1) % LEVELS.length) + 1}·${Math.ceil(game.level / LEVELS.length)}`, W / 2, 28);
+  ctx.fillText(sectorText, sectorX, 27);
 
   const comboMult = Math.min(game.combo, 8);
   if (comboMult > 1) {
+    const comboFont = Math.round(15 * clamp(uiScale, 1, 1.5));
     ctx.fillStyle = "#ffd166";
-    ctx.fillText(`COMBO x${comboMult}`, W / 2, 46);
+    ctx.font = `700 ${comboFont}px ${FONT}`;
+    ctx.fillText(`COMBO x${comboMult}`, sectorX, hs > 1.4 ? HUD_H + 15 : 47);
   }
 
-  // lives as little paddles, right-aligned
-  ctx.textAlign = "right";
+  // lives as little paddles, right-aligned; the group scales down a little
+  // relative to the score so five lives still fit beside the sector label.
+  const ls = clamp(uiScale, 1, 1.6);
+  const pillW = 26 * ls;
+  const pillH = Math.max(8, 8 * ls);
+  const gap = 8 * ls;
+  const labelFont = Math.round(14 * ls);
+  ctx.font = `600 ${labelFont}px ${FONT}`;
+  const label = "LIVES";
+  const labelW = ctx.measureText(label).width;
+  const total = labelW + 10 * ls + game.lives * pillW + Math.max(0, game.lives - 1) * gap;
+  let x = W - 24 - total;
+  const midY = 27;
+  ctx.textAlign = "left";
   ctx.fillStyle = "#57e6ff";
-  ctx.font = "600 14px 'Segoe UI', system-ui, sans-serif";
-  ctx.fillText("LIVES", W - 24 - game.lives * 34, 28);
+  ctx.fillText(label, x, midY);
+  x += labelW + 10 * ls;
   for (let i = 0; i < game.lives; i++) {
-    const x = W - 30 - i * 34;
     ctx.shadowColor = "rgba(87,230,255,0.8)";
     ctx.shadowBlur = 6;
     ctx.fillStyle = "#57e6ff";
-    rrect(x - 26, 22, 26, 8, 4);
+    rrect(x, midY - pillH / 2, pillW, pillH, pillH / 2);
     ctx.fill();
     ctx.shadowBlur = 0;
+    x += pillW + gap;
   }
 
-  // active power-up timers, small pills bottom-left
+  // active power-up timers, bottom-left
   const active: string[] = [];
   if (game.wideTimer > 0) active.push(`W ${game.wideTimer.toFixed(1)}`);
   if (game.slowTimer > 0) active.push(`S ${game.slowTimer.toFixed(1)}`);
   if (game.laserTimer > 0) active.push(`L ${game.laserTimer.toFixed(1)}`);
   ctx.textAlign = "left";
   ctx.fillStyle = "rgba(200,215,255,0.8)";
-  ctx.font = "500 12px 'Segoe UI', system-ui, sans-serif";
+  ctx.font = `500 ${Math.round(13 * clamp(uiScale, 1, 1.6))}px ${FONT}`;
   ctx.fillText(active.join("   "), 24, H - 16);
 }
 
@@ -1032,7 +1120,7 @@ function drawDrops(): void {
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.fillStyle = "#0a0f24";
-    ctx.font = "700 13px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = `700 ${Math.round(13 * clamp(uiScale, 1, 1.6))}px ${FONT}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(style.label, drop.x, drop.y + 1);
@@ -1059,7 +1147,7 @@ function drawParticles(): void {
   for (const f of game.floats) {
     ctx.globalAlpha = clamp(f.life, 0, 1);
     ctx.fillStyle = f.color;
-    ctx.font = "700 15px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = `700 ${Math.round(15 * clamp(uiScale, 1, 1.8))}px ${FONT}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(f.text, f.x, f.y);
@@ -1067,22 +1155,65 @@ function drawParticles(): void {
   ctx.globalAlpha = 1;
 }
 
-function overlayBox(lines: { text: string; size: number; color: string; gapAfter?: number }[]): void {
+interface OverlayLine {
+  text: string;
+  size: number;
+  color: string;
+  gapAfter?: number;
+}
+
+function overlayBox(lines: OverlayLine[]): void {
   ctx.fillStyle = "rgba(5,8,20,0.78)";
   ctx.fillRect(0, 0, W, H);
-  let y = H / 2 - (lines.length * 30) / 2;
+
+  // Scale copy up when the canvas is displayed small, and wrap any line that
+  // would run past the safe width (important on phones).
+  const s = clamp(uiScale, 1, 1.9);
+  const maxW = W - 80;
+  const prepared: (OverlayLine & { title: boolean })[] = [];
   for (const line of lines) {
+    const size = Math.round(line.size * s);
+    const title = line.size >= 40;
+    ctx.font = `${title ? 800 : 600} ${size}px ${FONT}`;
+    const words = line.text.split(" ");
+    let current = "";
+    const wrapped: string[] = [];
+    for (const word of words) {
+      const next = current ? `${current} ${word}` : word;
+      if (current && ctx.measureText(next).width > maxW) {
+        wrapped.push(current);
+        current = word;
+      } else {
+        current = next;
+      }
+    }
+    if (current) wrapped.push(current);
+    wrapped.forEach((text, index) => {
+      prepared.push({
+        text,
+        size,
+        color: line.color,
+        title,
+        gapAfter: index === wrapped.length - 1 ? line.gapAfter : 4,
+      });
+    });
+  }
+
+  const heights = prepared.map((line) => line.size + (line.gapAfter ?? 10) + 12);
+  let y = H / 2 - heights.reduce((sum, h) => sum + h, 0) / 2;
+  for (let i = 0; i < prepared.length; i++) {
+    const line = prepared[i];
     ctx.fillStyle = line.color;
-    ctx.font = `${line.size >= 40 ? 800 : 600} ${line.size}px 'Segoe UI', system-ui, sans-serif`;
+    ctx.font = `${line.title ? 800 : 600} ${line.size}px ${FONT}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    if (line.size >= 40) {
+    if (line.title) {
       ctx.shadowColor = line.color;
       ctx.shadowBlur = 24;
     }
-    ctx.fillText(line.text, W / 2, y);
+    ctx.fillText(line.text, W / 2, y + line.size / 2);
     ctx.shadowBlur = 0;
-    y += line.size + (line.gapAfter ?? 10) + 12;
+    y += heights[i];
   }
 }
 
@@ -1090,7 +1221,8 @@ function drawOverlay(): void {
   if (game.state === "menu") {
     overlayBox([
       { text: "NOVA BREAKER", size: 46, color: "#7dfcff", gapAfter: 6 },
-      { text: "DEEMANNIE'S DIGITAL · ARCADE WING", size: 14, color: "#8ea0d8", gapAfter: 18 },
+      { text: "DEEMANNIE'S DIGITAL · ARCADE WING", size: 14, color: "#8ea0d8", gapAfter: 8 },
+      { text: `BEST ${String(game.best).padStart(6, "0")}`, size: 14, color: "#ffd166", gapAfter: 18 },
       { text: "Mouse / touch / ← → move the paddle", size: 16, color: "#e7ecff" },
       { text: "SPACE or click to launch · P pause · M mute · R restart", size: 16, color: "#e7ecff" },
       { text: "Clear all bricks to jump to the next sector", size: 16, color: "#e7ecff" },
@@ -1100,24 +1232,35 @@ function drawOverlay(): void {
   } else if (game.state === "paused") {
     overlayBox([
       { text: "PAUSED", size: 40, color: "#7dfcff", gapAfter: 14 },
-      { text: "P or click Pause to resume", size: 17, color: "#e7ecff" },
+      { text: "P, ESC, Pause or tap the field to resume", size: 17, color: "#e7ecff" },
     ]);
   } else if (game.state === "clear") {
-    overlayBox([
-      { text: `SECTOR ${game.level} CLEAN`, size: 40, color: "#7dff9e", gapAfter: 10 },
-      { text: `+${500 + game.level * 100} sector bonus — score ${game.score}`, size: 17, color: "#e7ecff", gapAfter: 16 },
-      { text: "SPACE / TAP for the next sector", size: 20, color: "#ffd166" },
-    ]);
+    if (game.runComplete) {
+      overlayBox([
+        { text: "NOVA BREAKER COMPLETE", size: 40, color: "#7dff9e", gapAfter: 10 },
+        { text: `All ${LEVELS.length} sectors cleared · score ${game.score}`, size: 17, color: "#e7ecff", gapAfter: 8 },
+        { text: `Endless loop ${Math.ceil((game.level + 1) / LEVELS.length)} adds extra armor`, size: 15, color: "#b48cff", gapAfter: 18 },
+        { text: "SPACE / TAP for endless mode", size: 20, color: "#ffd166" },
+      ]);
+    } else {
+      overlayBox([
+        { text: `SECTOR ${((game.level - 1) % LEVELS.length) + 1} CLEAN`, size: 40, color: "#7dff9e", gapAfter: 10 },
+        { text: `+${game.lastBonus} sector bonus — score ${game.score}`, size: 17, color: "#e7ecff", gapAfter: 16 },
+        { text: "SPACE / TAP for the next sector", size: 20, color: "#ffd166" },
+      ]);
+    }
   } else if (game.state === "over") {
     overlayBox([
       { text: "SIGNAL LOST", size: 44, color: "#ff6b9d", gapAfter: 10 },
-      { text: `Final score ${game.score}${game.score >= game.best && game.score > 0 ? "  ·  NEW BEST!" : `  ·  best ${game.best}`}`, size: 18, color: "#e7ecff", gapAfter: 18 },
+      { text: `Final score ${game.score}${game.newBest && game.score > 0 ? "  ·  NEW BEST!" : `  ·  best ${game.best}`}`, size: 18, color: "#e7ecff", gapAfter: 6 },
+      { text: `Sector ${((game.level - 1) % LEVELS.length) + 1} · loop ${Math.ceil(game.level / LEVELS.length)}`, size: 15, color: "#8ea0d8", gapAfter: 18 },
       { text: "SPACE / TAP to run it back", size: 20, color: "#ffd166" },
     ]);
   }
 }
 
 function render(): void {
+  ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
   ctx.save();
   if (game.shake > 0 && game.state !== "over") {
     ctx.translate(rand(-game.shake, game.shake) * 0.5, rand(-game.shake, game.shake) * 0.5);

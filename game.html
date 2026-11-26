@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="NOVA BREAKER — a neon arcade brick-breaker built inside AGENT HQ." />
+    <meta name="theme-color" content="#05070f" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>NOVA BREAKER — AGENT HQ Arcade</title>
     <style>
       :root {
@@ -25,11 +27,12 @@
       .page {
         max-width: 1000px;
         margin: 0 auto;
-        padding: 20px 14px 40px;
+        padding: max(20px, env(safe-area-inset-top)) 14px max(40px, env(safe-area-inset-bottom));
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 12px;
+        min-height: 100dvh;
       }
       .masthead {
         width: 100%;
@@ -76,6 +79,7 @@
         letter-spacing: 1px;
         cursor: pointer;
         font-family: inherit;
+        touch-action: manipulation;
       }
       .controls button:hover {
         border-color: rgba(125, 252, 255, 0.7);
@@ -91,6 +95,18 @@
           0 0 40px rgba(90, 120, 255, 0.18),
           0 20px 60px rgba(0, 0, 0, 0.55);
         line-height: 0;
+        background: #05070f;
+        position: relative;
+      }
+      .stage:fullscreen {
+        max-width: none;
+        width: 100vw;
+        height: 100vh;
+        border: 0;
+        border-radius: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
       }
       canvas {
         width: 100%;
@@ -98,16 +114,91 @@
         display: block;
         touch-action: none;
         cursor: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .stage:fullscreen canvas {
+        width: auto;
+        height: auto;
+        max-width: 100vw;
+        max-height: 100vh;
+      }
+      .stage-controls {
+        position: absolute;
+        right: max(10px, env(safe-area-inset-right));
+        bottom: max(10px, env(safe-area-inset-bottom));
+        display: none;
+        gap: 6px;
+        line-height: 1;
+      }
+      .stage:fullscreen .stage-controls {
+        display: flex;
+      }
+      .stage-controls button {
+        background: rgba(8, 14, 34, 0.78);
+        color: #dfe6ff;
+        border: 1px solid rgba(125, 252, 255, 0.45);
+        border-radius: 8px;
+        padding: 9px 14px;
+        font-size: 13px;
+        font-family: inherit;
+        letter-spacing: 1px;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      .stage-controls button:hover {
+        border-color: rgba(125, 252, 255, 0.9);
+        color: #ffffff;
       }
       .hint {
         color: #8ea0d8;
         font-size: 13px;
         text-align: center;
         max-width: 720px;
+        line-height: 1.5;
       }
       .hint b {
         color: #b8c6ff;
         font-weight: 600;
+      }
+      @media (max-width: 640px) {
+        body {
+          overscroll-behavior: none;
+        }
+        .page {
+          padding-left: 8px;
+          padding-right: 8px;
+          gap: 8px;
+        }
+        .masthead {
+          justify-content: center;
+        }
+        .masthead h1 {
+          font-size: 18px;
+          letter-spacing: 3px;
+        }
+        .controls {
+          justify-content: center;
+        }
+        .controls button {
+          flex: 1 1 auto;
+          padding: 8px 8px;
+          font-size: 12px;
+          letter-spacing: 0.5px;
+        }
+        .hint {
+          font-size: 12px;
+        }
+      }
+      @media (max-height: 500px) and (orientation: landscape) {
+        .page {
+          padding-top: 6px;
+          gap: 6px;
+        }
+        .masthead,
+        .hint {
+          display: none;
+        }
       }
     </style>
   </head>
@@ -120,16 +211,22 @@
       <div class="controls">
         <button id="btnPause" type="button">Pause (P)</button>
         <button id="btnSound" type="button">Sound: On (M)</button>
+        <button id="btnFull" type="button">Fullscreen (F)</button>
         <button id="btnRestart" type="button">Restart (R)</button>
       </div>
       <div class="stage">
         <canvas id="game" width="960" height="640" aria-label="NOVA BREAKER game canvas"></canvas>
+        <div class="stage-controls">
+          <button id="btnFsPause" type="button" aria-label="Pause or resume">Pause</button>
+          <button id="btnFsExit" type="button" aria-label="Exit fullscreen">Exit</button>
+        </div>
       </div>
       <p class="hint">
         <b>Move</b> mouse / touch / Arrow keys &middot; <b>Launch &amp; fire lasers</b> Space or
-        click &middot; <b>Pause</b> P &middot; <b>Mute</b> M &middot; Clear every brick to jump
-        sectors. Grab falling capsules: <b>W</b> wide paddle, <b>M</b> multi-ball,
-        <b>S</b> slow-field, <b>L</b> laser paddle, <b>+</b> extra life.
+        click &middot; <b>Pause</b> P or Esc &middot; <b>Mute</b> M &middot; <b>Fullscreen</b> F
+        &middot; Clear every brick to jump sectors. Grab falling capsules: <b>W</b> wide paddle,
+        <b>M</b> multi-ball, <b>S</b> slow-field, <b>L</b> laser paddle, <b>+</b> extra life.
+        Clear all five sectors to finish the run, then keep going in endless mode.
       </p>
     </div>
     <script type="module" src="/src/game/main.ts"></script>

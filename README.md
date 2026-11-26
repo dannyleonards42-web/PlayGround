@@ -42,10 +42,12 @@ A complete, playable arcade game ships with this repository:
 
 - [**NOVA BREAKER**](/game.html) — a neon brick-breaker built in self-contained
   TypeScript (`game.html` + `src/game/`). Mouse, touch or keyboard controls,
-  5 looping sectors, combo scoring, five power-ups (wide paddle, multi-ball,
-  slow-field, laser paddle, extra life), explosive bricks, synthesized sound
-  and a persisted high score. Open `/game.html` on the running server, or the
-  "Arcade" link in the dashboard top bar.
+  a 5-sector campaign plus endless mode, combo scoring, five power-ups (wide
+  paddle, multi-ball, slow-field, laser paddle, extra life), explosive bricks,
+  synthesized sound, fullscreen and a persisted high score. Open `/game.html`
+  on the running server, or the "Arcade" link in the dashboard top bar.
+
+See [GAME_STATUS.md](GAME_STATUS.md) for controls and verification details.
 
 ## Run it
 
